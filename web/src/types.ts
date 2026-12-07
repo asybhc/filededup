@@ -54,6 +54,7 @@ export interface MemberView {
   modTime: string;
   keep: boolean;
   deletable: boolean;
+  verified: boolean;
 }
 
 export interface GroupView {

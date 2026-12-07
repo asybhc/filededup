@@ -125,6 +125,7 @@ function makeGroups(count: number, root = SAMPLE_ROOT): GroupView[] {
         modTime: new Date(Date.UTC(2024, (i + k) % 12, ((i * 3 + k) % 27) + 1, 8, 30)).toISOString(),
         keep: k === 0,
         deletable: k !== 0,
+        verified: true,
       });
     }
     const keep = members[0].path;

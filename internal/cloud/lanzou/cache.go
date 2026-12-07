@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"filededup/internal/brand"
@@ -31,10 +32,17 @@ type CacheEntry struct {
 }
 
 // UploadCache 是本机上传缓存。不包含任何凭据。
+// 上传阶段多个 worker 会并发 Put，因此 Entries 的读写必须经过 mu。
 type UploadCache struct {
 	SchemaVersion int                   `json:"schemaVersion"`
 	Entries       map[string]CacheEntry `json:"entries"`
+
+	mu sync.Mutex
 }
+
+// cacheSaveMu 串行化不同 UploadCache 实例（蓝奏与蓝奏优享）的落盘，
+// 避免两者共用同一文件时互相覆盖。
+var cacheSaveMu sync.Mutex
 
 // CachePath 返回缓存文件路径：<数据目录>\lanzou\upload-cache.json。
 func CachePath() (string, error) {
@@ -86,12 +94,16 @@ func (c *UploadCache) KeyFor(platform, folderID, localPath string, size, modTime
 
 // Hit 查缓存。
 func (c *UploadCache) Hit(key string) (CacheEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	e, ok := c.Entries[key]
 	return e, ok
 }
 
 // Put 写入一条记录。
 func (c *UploadCache) Put(key string, e CacheEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.Entries == nil {
 		c.Entries = map[string]CacheEntry{}
 	}
@@ -107,19 +119,49 @@ func (c *UploadCache) Save() error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	// 蓝奏与蓝奏优享可能同时上传，各自持有不同快照。先合并盘上已有条目，
+	// 再用进程级锁串行化「读-合并-写」，避免后写者覆盖先写者。
+	cacheSaveMu.Lock()
+	defer cacheSaveMu.Unlock()
+
+	c.mu.Lock()
+	if c.Entries == nil {
+		c.Entries = map[string]CacheEntry{}
+	}
+	if raw, rerr := os.ReadFile(path); rerr == nil {
+		var disk UploadCache
+		if json.Unmarshal(raw, &disk) == nil {
+			for k, v := range disk.Entries {
+				if _, ok := c.Entries[k]; !ok {
+					c.Entries[k] = v
+				}
+			}
+		}
+	}
 	c.prune()
 	raw, err := json.MarshalIndent(c, "", "  ")
+	c.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), "upload-cache-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // Rename 成功后这里失败也无害
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
-// prune 控制条目数量，按上传时间保留最新的。
+// prune 控制条目数量，按上传时间保留最新的。调用方必须持有 c.mu。
 func (c *UploadCache) prune() {
 	if len(c.Entries) <= uploadCacheMaxEntries {
 		return

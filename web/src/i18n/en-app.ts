@@ -58,6 +58,7 @@ const enApp: Record<string, string> = {
     "Kept {kept} checked files; the other {rest} are now marked for deletion.",
   "反选后有 {count} 组会变成整组删除，已自动留出每组一个保留项。":
     "Inverting would delete {count} whole groups; one file per group was kept automatically.",
+  "未通过哈希复核，不能删除": "Hash verification failed; this file cannot be deleted",
   "已导出 {format}：{path}": "Exported {format}: {path}",
   "导出失败：{error}": "Export failed: {error}",
   "打开所在位置失败：{error}": "Failed to show the file location: {error}",

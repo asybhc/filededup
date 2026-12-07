@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -81,9 +82,38 @@ func TestEverythingRunInvokesCLIWithArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取调用日志失败：%v", err)
 	}
-	want := "-n\x1f50\x1f-path\x1f" + root + "\x1fkeep"
+	want := "-n\x1f" + strconv.Itoa(everythingFetchCount(50)) + "\x1f-path\x1f" + root + "\x1fkeep"
 	if !strings.Contains(string(calls), want) {
 		t.Fatalf("子进程参数不符：%q，want 含 %q", calls, want)
+	}
+}
+
+// TestEverythingOverFetchesBeforeFiltering 复现“先限流后过滤”导致的漏结果：
+// Limit=1 时旧实现只向 es.exe 要 1 条候选，且被扩展名过滤后会返回空。
+func TestEverythingOverFetchesBeforeFiltering(t *testing.T) {
+	dir := buildFakeES(t)
+	t.Setenv("PATH", dir+";"+os.Getenv("PATH"))
+	root := t.TempDir()
+	// 字典序在前的候选全部会被 Exts 过滤掉，真正的 .txt 排在最后。
+	for _, name := range []string{"a0.log", "a1.log", "a2.log", "a3.log", "a4.log", "zzz.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o644); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+	res, err := runEverythingSearch(context.Background(), "", search.Request{
+		Roots: []string{root},
+		Limit: 1,
+		Exts:  []string{"txt"},
+		Mode:  search.ModeSubstring,
+	}, nil)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(res.Matches) != 1 || !strings.EqualFold(filepath.Base(res.Matches[0].Path), "zzz.txt") {
+		t.Fatalf("应取到被过滤候选之后的 zzz.txt，得到 %+v", res.Matches)
+	}
+	if res.Truncated {
+		t.Fatalf("候选已全部返回，不应标记截断")
 	}
 }
 

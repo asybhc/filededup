@@ -4,6 +4,8 @@ package apply_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -33,9 +35,15 @@ func winSnapshot(t *testing.T, path string) *model.Precheck {
 	if err != nil {
 		t.Fatal(err)
 	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
 	return &model.Precheck{
 		Size:    info.Size(),
 		ModTime: info.ModTime().UTC().Format(time.RFC3339Nano),
+		Hash:    hex.EncodeToString(sum[:]),
 	}
 }
 
@@ -114,6 +122,8 @@ func TestTrashLockedFileFailsSafely(t *testing.T) {
 	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// 快照必须在独占句柄建立前采集：被占用后连读取哈希都会失败。
+	snap := winSnapshot(t, path)
 	handle, err := lockExclusive(path)
 	if err != nil {
 		t.Skipf("无法建立独占句柄：%v", err)
@@ -122,7 +132,7 @@ func TestTrashLockedFileFailsSafely(t *testing.T) {
 
 	p := winPlan(path)
 	p.Actions[0].Kind = model.ActionDeleteTrash
-	p.Actions[0].Precheck = winSnapshot(t, path)
+	p.Actions[0].Precheck = snap
 
 	report, err := (&apply.Executor{Trash: platform.Trash}).Execute(context.Background(), p, apply.Options{})
 	if err != nil {

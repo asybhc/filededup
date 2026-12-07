@@ -117,6 +117,7 @@ func runEverythingSearch(ctx context.Context, cli string, req search.Request, pr
 	var visited int64
 	var unusable []string
 
+rootsLoop:
 	for _, root := range req.Roots {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
@@ -139,56 +140,83 @@ func runEverythingSearch(ctx context.Context, cli string, req search.Request, pr
 			res.Truncated = true
 			break
 		}
-		args := everythingArgs(remain, root, req.Query)
-		cmd := exec.CommandContext(ctx, cli, args...)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		lines := everythingLines(out)
-		visited += int64(len(lines))
-		if err != nil {
-			if ctx.Err() != nil {
-				return res, ctx.Err()
-			}
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
-				reason := strings.TrimSpace(decodeConsole(stderr.Bytes()))
-				if reason == "" {
-					reason = err.Error()
+		// es.exe 的 -n 作用在客户端过滤之前，只取 remain 条再过滤会漏掉
+		// 排在后面的真实匹配。这里先放大候选窗口；窗口被过滤完仍未填满时
+		// 再按上限扩大重查（seen 保证已处理过的路径不会重复计数）。
+		fetchN := everythingFetchCount(remain)
+		for round := 1; round <= 3; round++ {
+			args := everythingArgs(fetchN, root, req.Query)
+			cmd := exec.CommandContext(ctx, cli, args...)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			lines := everythingLines(out)
+			if err != nil {
+				if ctx.Err() != nil {
+					return res, ctx.Err()
 				}
-				// 一个根查询失败时保留已得结果，只登记跳过原因。
-				if len(res.Matches) == 0 && len(res.Skipped) == 0 {
-					return nil, fmt.Errorf("Everything 查询失败：%s", reason)
+				var exitErr *exec.ExitError
+				if errors.As(err, &exitErr) {
+					reason := strings.TrimSpace(decodeConsole(stderr.Bytes()))
+					if reason == "" {
+						reason = err.Error()
+					}
+					// 一个根查询失败时保留已得结果，只登记跳过原因。
+					if len(res.Matches) == 0 && len(res.Skipped) == 0 {
+						return nil, fmt.Errorf("Everything 查询失败：%s", reason)
+					}
+					res.Skipped = append(res.Skipped, search.Skip{Path: root, Reason: reason})
+					continue rootsLoop
 				}
-				res.Skipped = append(res.Skipped, search.Skip{Path: root, Reason: reason})
-				continue
+				return nil, fmt.Errorf("无法运行 Everything（es.exe）：%w", err)
 			}
-			return nil, fmt.Errorf("无法运行 Everything（es.exe）：%w", err)
-		}
-		// es.exe 在 Everything 未运行时不会报错，只会输出空结果；
-		// 这种情况下必须把真实原因透出，而不是让界面显示 0 条。
-		if len(lines) == 0 && len(res.Matches) == 0 && !everythingProcessRunning() {
-			return nil, fmt.Errorf("es.exe 没有返回任何结果：未检测到运行中的 Everything（%s）", cli)
-		}
+			// es.exe 在 Everything 未运行时不会报错，只会输出空结果；
+			// 这种情况下必须把真实原因透出，而不是让界面显示 0 条。
+			if len(lines) == 0 && len(res.Matches) == 0 && !everythingProcessRunning() {
+				return nil, fmt.Errorf("es.exe 没有返回任何结果：未检测到运行中的 Everything（%s）", cli)
+			}
 
-		hitLimit := len(lines) >= remain
-		for _, p := range lines {
+			for _, p := range lines {
+				key := strings.ToLower(p)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				visited++
+				m, ok := filter.match(p, root)
+				if !ok {
+					continue
+				}
+				if len(res.Matches) >= limit {
+					// 结果已填满后又出现新的命中，说明确实还有未返回的候选。
+					res.Truncated = true
+					break
+				}
+				res.Matches = append(res.Matches, m)
+			}
 			if len(res.Matches) >= limit {
+				// 本轮候选取满 fetchN 时无法确认后面是否还有命中，保守标记截断；
+				// 候选不足 fetchN 说明已经取尽，不能仅因结果数等于上限就误报截断。
+				if !res.Truncated && len(lines) >= fetchN {
+					res.Truncated = true
+				}
+				break rootsLoop
+			}
+			// es 返回条数少于请求值，说明该根下已没有更多候选。
+			if len(lines) < fetchN {
+				break
+			}
+			// 候选全被过滤掉但结果还没填满：扩大窗口重查，最多三轮。
+			next := fetchN * 2
+			if cap := remain + everythingMaxExtra; next > cap {
+				next = cap
+			}
+			if next <= fetchN {
+				// 已到放大上限，仍可能有未取到的候选，按截断处理。
 				res.Truncated = true
 				break
 			}
-			key := strings.ToLower(p)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			m, ok := filter.match(p, root)
-			if ok {
-				res.Matches = append(res.Matches, m)
-			}
-		}
-		if hitLimit {
-			res.Truncated = true
+			fetchN = next
 		}
 		if progress != nil {
 			progress(search.Progress{
@@ -198,7 +226,7 @@ func runEverythingSearch(ctx context.Context, cli string, req search.Request, pr
 			})
 		}
 		if res.Truncated && len(res.Matches) >= limit {
-			break
+			break rootsLoop
 		}
 	}
 
@@ -207,7 +235,6 @@ func runEverythingSearch(ctx context.Context, cli string, req search.Request, pr
 	if len(req.Roots) > 0 && len(unusable) == len(req.Roots) {
 		return nil, fmt.Errorf("搜索目录不可用：%s", strings.Join(unusable, "；"))
 	}
-	res.Truncated = res.Truncated || len(res.Matches) >= limit
 	sort.Slice(res.Matches, func(i, j int) bool {
 		a, b := strings.ToLower(res.Matches[i].Path), strings.ToLower(res.Matches[j].Path)
 		if a != b {
@@ -218,9 +245,30 @@ func runEverythingSearch(ctx context.Context, cli string, req search.Request, pr
 	return res, nil
 }
 
+// everythingMaxExtra 是单轮候选窗口最多额外多取的条数，防止宽泛查询
+// 把几十万条路径一次性读进内存。
+const everythingMaxExtra = 100000
+
+// everythingFetchCount 计算一次 es.exe 查询应请求的候选条数。
+// 客户端过滤（扩展名、大小、隐藏、排除）发生在 -n 之后，必须预留余量，
+// 否则排在前面的候选被过滤掉后，真正的匹配会被截断在窗口之外。
+func everythingFetchCount(need int) int {
+	if need <= 0 {
+		return 0
+	}
+	extra := need * 3
+	if extra < 512 {
+		extra = 512
+	}
+	if extra > everythingMaxExtra {
+		extra = everythingMaxExtra
+	}
+	return need + extra
+}
+
 // everythingArgs 组装 es.exe 的查询参数：-n 限制条数，-path 限定根目录，空关键词表示列出该目录全部条目。
-func everythingArgs(remain int, root, query string) []string {
-	args := []string{"-n", strconv.Itoa(remain), "-path", root}
+func everythingArgs(fetchN int, root, query string) []string {
+	args := []string{"-n", strconv.Itoa(fetchN), "-path", root}
 	if q := strings.TrimSpace(query); q != "" {
 		args = append(args, q)
 	}

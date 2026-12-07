@@ -181,7 +181,12 @@ func precheck(a *model.Action) error {
 				want.UTC().Format(time.RFC3339Nano), info.ModTime().UTC().Format(time.RFC3339Nano))
 		}
 	}
-	if a.Kind == model.ActionDeletePermanent && a.Precheck.Hash != "" {
+	if a.Kind == model.ActionDeletePermanent {
+		// 永久删除必须基于已复核的内容哈希；空哈希意味着扫描阶段未能确认内容，
+		// 此时只比大小/时间就删文件会绕过 Deletable 保护，直接拒绝。
+		if a.Precheck.Hash == "" {
+			return errors.New("缺少内容哈希，拒绝对未校验文件执行永久删除")
+		}
 		got, err := hashFile(a.Src)
 		if err != nil {
 			return err

@@ -2,6 +2,8 @@ package apply
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -19,9 +21,15 @@ func snapshot(t *testing.T, path string) *model.Precheck {
 	if err != nil {
 		t.Fatal(err)
 	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
 	return &model.Precheck{
 		Size:    info.Size(),
 		ModTime: info.ModTime().UTC().Format(time.RFC3339Nano),
+		Hash:    hex.EncodeToString(sum[:]),
 	}
 }
 

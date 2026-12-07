@@ -75,6 +75,8 @@ type MemberView struct {
 	ModTime   string `json:"modTime"`
 	Keep      bool   `json:"keep"`
 	Deletable bool   `json:"deletable"`
+	// Verified 表示内容哈希已复核；false 的成员即使被勾选也不能删除。
+	Verified bool `json:"verified"`
 }
 
 // GroupView 是一个重复组及其全部成员。
@@ -480,6 +482,7 @@ func (a *App) GetGroups(id string, offset, limit int) (GroupsPage, error) {
 				ModTime:   m.ModTime,
 				Keep:      m.Keep,
 				Deletable: m.Deletable,
+				Verified:  m.Hash != "",
 			})
 		}
 		page.Items = append(page.Items, view)

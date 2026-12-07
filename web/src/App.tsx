@@ -856,6 +856,9 @@ export default function App() {
 
   function toggleMember(group: GroupView, path: string) {
     setSelNote("");
+    const member = group.members.find((m) => m.path === path);
+    // 未通过哈希复核的成员不允许被标记删除；若历史状态里已勾选，仍允许取消。
+    if (member && !member.verified && !deleteSel.has(path)) return;
     const next = new Set(deleteSel);
     if (next.has(path)) {
       next.delete(path);
@@ -882,6 +885,7 @@ export default function App() {
       for (const m of group.members) next.delete(m.path);
     } else if (action === "invert") {
       for (const m of group.members) {
+        if (!m.verified) continue;
         if (next.has(m.path)) next.delete(m.path);
         else next.add(m.path);
       }
@@ -896,14 +900,15 @@ export default function App() {
         setSelNote(t("请先勾选要保留的文件，再点「仅保留所选」。"));
         return;
       }
+      const rest = group.members.filter((m) => m.verified && !next.has(m.path)).length;
       for (const m of group.members) {
         if (next.has(m.path)) next.delete(m.path);
-        else next.add(m.path);
+        else if (m.verified) next.add(m.path);
       }
       setSelNote(
         t("已保留勾选的 {kept} 个文件，其余 {rest} 个改为待删除。", {
           kept: kept.length,
-          rest: group.members.length - kept.length,
+          rest,
         }),
       );
     }
@@ -922,6 +927,7 @@ export default function App() {
     let adjusted = 0;
     for (const g of groups) {
       for (const m of g.members) {
+        if (!m.verified) continue;
         if (!deleteSel.has(m.path)) next.add(m.path);
       }
       if (g.members.every((m) => next.has(m.path))) {
@@ -2422,6 +2428,8 @@ const ResultRow = memo(function ResultRow({
           <input
             type="checkbox"
             checked={checked}
+            disabled={!m.verified}
+            title={!m.verified ? t("未通过哈希复核，不能删除") : undefined}
             onChange={() => onToggle?.(row.group, m.path)}
             aria-label={
               checked

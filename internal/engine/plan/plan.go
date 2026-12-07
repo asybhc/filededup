@@ -180,9 +180,12 @@ func groupActionsSelected(g model.Group, mode model.DeleteMode, selected, known 
 		return nil, fmt.Errorf("%w: 组 %s 的保留项 %q 不在成员中", ErrGroupInvalid, g.ID, g.Keep)
 	}
 
+	// 未通过哈希复核的成员不生成删除动作，即使调用方把它们放进了 selected。
+	// 保留项虽然 Deletable=false（默认不删），但内容哈希有效，仍允许用户显式
+	// 改留其他副本；只有哈希为空的成员才必须拦下，否则会绕开"哈希复核失败禁止删除"的保护。
 	picked := 0
 	for _, m := range g.Members {
-		if selected[m.Path] {
+		if selected[m.Path] && memberVerified(m) {
 			picked++
 		}
 	}
@@ -203,7 +206,7 @@ func groupActionsSelected(g model.Group, mode model.DeleteMode, selected, known 
 
 	actions := make([]model.Action, 0, picked)
 	for _, m := range members {
-		if !selected[m.Path] {
+		if !selected[m.Path] || !memberVerified(m) {
 			continue
 		}
 		pre := m.Snapshot
@@ -221,6 +224,16 @@ func groupActionsSelected(g model.Group, mode model.DeleteMode, selected, known 
 		})
 	}
 	return actions, nil
+}
+
+// memberVerified 判断成员内容是否已通过哈希复核。
+// 扫描阶段对相似组会补算哈希，失败时清空 Hash 与 Snapshot.Hash 并标记为不可删除；
+// 保留项的 Deletable 也是 false，但它有有效哈希，应允许用户改留其他副本。
+func memberVerified(m model.Member) bool {
+	if m.Hash != "" {
+		return true
+	}
+	return m.Snapshot != nil && m.Snapshot.Hash != ""
 }
 
 // Validate 校验计划能否安全执行：契约版本、序号连续、动作类型受支持、删除动作带预检。

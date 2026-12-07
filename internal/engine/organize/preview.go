@@ -133,6 +133,17 @@ func BuildPreviewPlan(cfg Config, snap Snapshot, providers Providers) PreviewPla
 					}
 				}
 			}
+			// 与正式规划保持一致：探测失败或时长为 0 的文件不参与相似分组。
+			probed := g[:0]
+			for _, f := range g {
+				if f.HasAudio && f.AudioMs > 0 {
+					probed = append(probed, f)
+				}
+			}
+			g = probed
+			if len(g) < 2 {
+				continue
+			}
 			sort.SliceStable(g, func(i, j int) bool { return g[i].AudioMs < g[j].AudioMs })
 			var groups [][]FileEntry
 			var anchor int64

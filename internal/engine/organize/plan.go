@@ -593,6 +593,18 @@ func (v *vfs) stepAudioDedup(sp *StepPlan) {
 				}
 			}
 		}
+		// 只对成功探测到时长的文件做相似分组；探测失败（HasAudio=false）
+		// 或时长为 0 的文件不能假定彼此重复，否则会被误删。
+		probed := g[:0]
+		for _, f := range g {
+			if f.HasAudio && f.AudioMs > 0 {
+				probed = append(probed, f)
+			}
+		}
+		g = probed
+		if len(g) < 2 {
+			continue
+		}
 		sort.SliceStable(g, func(i, j int) bool { return g[i].AudioMs < g[j].AudioMs })
 		var groups [][]FileEntry
 		var anchor int64
